@@ -1,0 +1,39 @@
+name: Drift-Sense CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.13"]
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install package
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e .
+
+    - name: Import smoke check
+      run: python -c "import cv2, numpy, pandas, skimage; import src.matcher; print('imports OK')"
+
+    - name: Generate synthetic benchmark
+      run: python generate_synthetic.py
+
+    - name: Run baseline evaluation
+      run: python run_baseline.py
+
+    - name: Accuracy regression guard
+      run: python -c "import pandas as pd; m=pd.read_csv('results/metrics.csv'); assert m['mean_error_px'][0] < 3.0 and m['subpixel_rate_0.5px'][0] > 0.7, 'ACCURACY REGRESSION'; print('accuracy guard OK')"

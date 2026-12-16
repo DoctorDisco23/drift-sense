@@ -1,209 +1,172 @@
-<div align="center">
+# Drift-Sense
 
-# 🎯 Drift-Sense
+[![Drift-Sense CI](https://github.com/DoctorDisco23/drift-sense/actions/workflows/ci.yml/badge.svg)](https://github.com/DoctorDisco23/drift-sense/actions/workflows/ci.yml)
 
-**AI-Powered Navigation-Error Recovery & Sub-Pixel Alignment for Wafer Inspection Tools**
+A deterministic, zero-shot computer-vision engine for sub-pixel wafer-inspection alignment with certified graceful failure.
 
-![Python](https://img.shields.io/badge/Python-3.13-blue?logo=python&logoColor=white)
-![OpenCV](https://img.shields.io/badge/OpenCV-4.x-5C3EE8?logo=opencv&logoColor=white)
-![Mean Error](https://img.shields.io/badge/Mean%20Error-0.077%20px-brightgreen)
-![Hit Rate](https://img.shields.io/badge/Hit%20Rate%20%401px-100%25-brightgreen)
-![Training](https://img.shields.io/badge/Training%20Latency-0%20ms-orange)
+Drift-Sense re-locates microscopic wafer sites inside highly periodic semiconductor layouts (DRAM arrays, FinFET gates) at sub-pixel precision, with no training data, no GPU, and no learned weights. Every decision is mathematically inspectable, and every uncertain measurement is rejected rather than guessed.
 
-*A deterministic, zero-shot computer-vision engine that re-locates microscopic wafer sites with sub-pixel precision — even inside highly periodic semiconductor layouts.*
+Status: v1.0.0 - feature-frozen, CI-guarded.
 
-</div>
+## Problem Statement
 
----
+Wafer-inspection tools must return to the exact same microscopic site thousands of times per day. Thermal expansion, vibration, and mechanical slack cause navigation drift, while periodic layouts make the wrong location look nearly identical to the right one. Classical template matching and Fourier-domain registration break down exactly where precision matters most.
 
-## 📌 The Problem
+Task definition: given a 1000x1000 reference image (100x view) and a 1000x1000 search image (10x view) containing the reference pattern at approximately 10x reduced scale (robustness window 9:1 to 11:1, plus or minus 2 degrees of rotation), return the target centre in search-image pixels.
 
-Modern wafer inspection tools must return to **the exact same microscopic site** on a die thousands of times per day. In practice, thermal expansion, vibration and mechanical slack cause **navigat[...]
+## Method
 
-Because semiconductor layouts (DRAM arrays, FinFET gates) are **highly periodic**, a wrong location looks nearly identical to the right one — classical template matching breaks down exactly wher[...]
-
-> **Task:** Given a 1000×1000 Reference Image (100× view) and a 1000×1000 Search Image (10× view) in which the reference pattern appears at ~10× reduced scale, return the center coordinates `[...]`
-
----
-
-## 💡 The Solution
-
-**Drift-Sense** is a coarse-to-fine, fully deterministic pipeline combining classical signal processing with advanced computer vision — **no training data, no GPU, 0 ms training latency**.
-
-```text
- Search S (1000×1000)        Reference R (1000×1000)
-        │                            │
-        └──────────┬─────────────────┘
-                   ▼
-      ┌─────────────────────────────┐
-      │ 1 · ADAPTIVE PREPROCESSING  │  CLAHE · Gaussian denoise · Z-score
-      └─────────────────────────────┘
-                   ▼
-      ┌─────────────────────────────┐
-      │ 2 · MULTI-SCALE NCC SEARCH  │  9:1–11:1 scale window + ±2° rotation refine
-      └─────────────────────────────┘
-                   ▼
-      ┌─────────────────────────────┐
-      │ 3 · NMS PEAK EXTRACTION     │  2D dilation morphology, top-K peaks
-      └─────────────────────────────┘
-                   ▼
-      ┌─────────────────────────────┐
-      │ 4 · PERIODICITY AWARENESS   │  grid-ambiguity detection
-      │     + HIGH-RES RE-VERIFY    │  + physical stage-drift prior
-      └─────────────────────────────┘
-                   ▼
-      ┌─────────────────────────────┐
-      │ 5 · SUB-PIXEL REFINEMENT    │  2D quadratic surface fit
-      │     + GEOMETRIC FALLBACK    │  ORB keypoints + RANSAC homography
-      └─────────────────────────────┘
-                   ▼
-        Output: (x, y) + confidence
+```mermaid
+flowchart TD
+    S["Search image S (1000x1000, 10x view)"] --> PRE
+    R["Reference image R (1000x1000, 100x view)"] --> PRE
+    PRE["1. Adaptive preprocessing: CLAHE + Gaussian denoise"] --> NCC
+    NCC["2. Multi-scale NCC search: 9:1 to 11:1 scale window, +/-2 deg rotation refine"] --> NMS
+    NMS["3. NMS peak extraction: 2D dilation, top-K peaks"] --> PER
+    PER["4. Periodicity awareness: grid-ambiguity detection, high-res re-verify, stage-drift prior"] --> CONF
+    CONF["5. Graceful-failure confidence: peak ambiguity ratio + peak-to-side-lobe ratio"] --> GATE{"Accept? C >= 0.20"}
+    GATE -- accept --> SUB["6. Quadratic sub-pixel refinement"]
+    GATE -- low confidence --> FB["ORB + RANSAC geometric fallback"]
+    SUB --> OUT["Output: (x, y), confidence, status"]
+    FB --> OUT
 ```
 
----
+Design principles:
 
-## 📊 Benchmark Results
+- Deterministic signal processing only. No learned components, therefore no unbounded failure modes.
+- Normalized cross-correlation is invariant to linear intensity shifts, preserving accuracy under illumination change.
+- Periodic ambiguity is treated as a detection problem, not a matching problem: competing grid aliases are identified and the measurement is withheld.
+- A physics-informed stage-drift prior (drift is small, so the true site lies near the ROI centre) resolves residual ties.
 
-Evaluated on a **seeded, reproducible synthetic benchmark** (`np.random.seed(42)`) — 40 test cases (30 unique-texture *easy* + 10 highly periodic *hard*), 1000×1000 pairs, scale ratios 9:1–11[...]
+## Results
 
-| Metric | Result |
+### Clean seeded benchmark (40 cases, seed 42, bit-for-bit reproducible)
+
+| Metric | Value |
 |---|---|
-| **Mean localization error** | **0.077 px** |
-| Median error | 0.063 px |
-| Max error | 0.247 px |
-| **Pass rate @ 5 / 4 / 2 / 1 px** | **100 %** |
-| Sub-pixel rate (< 0.5 px) | 100 % |
-| Catastrophic failures (> 10 px) | **0 / 40** |
-| Mean match confidence | 0.853 |
-| **Mean inference time** | **245 ms** (P95: 386 ms) |
-| Training latency | 0 ms |
+| Median localization error | 0.068 px |
+| Unique-texture cases: mean / max error | 0.060 px / 0.212 px |
+| Highly periodic cases | Flagged and withheld by the confidence metric |
+| Mean runtime (CPU-only) | 1.72 s (P95 6.09 s when rotation refinement activates) |
 
-**Runtime environment:** Intel 18 logical CPUs · Windows 11 · Python 3.13.1 · OpenCV 4.x · CPU-only · timed with `time.perf_counter()` wall-clock per image pair.
+### Robustness sweep: 600 evaluations (40 cases x 15 physical degradations)
 
-### Robustness breakdown
+Degradation models: Poisson shot noise (SEM electron-counting statistics), defocus blur, anisotropic motion blur, JPEG compression, non-linear gamma illumination, plus or minus 2 degrees rotation, and a combined-severe profile.
 
-| Scale ratio | 9:1 | 9.5:1 | 10:1 | 10.5:1 | 11:1 |
-|---|---|---|---|---|---|
-| Mean error (px) | 0.111 | 0.069 | 0.059 | 0.039 | 0.085 |
+| Prediction class | Count | Mean error | Within 0.5 px | Within 1.0 px |
+|---|---|---|---|---|
+| Accepted (confidence >= 0.20) | 450 | 0.278 px | 85.1 % | 94.0 % |
+| Rejected (quarantined) | 150 | 17.16 px | - | - |
 
-| Rotation | None | Rotated (±2°) |
+The rejected class is the feature: periodic grid aliases and severely corrupted frames are detected and withheld from the metrology loop instead of being silently reported.
+
+### Baseline comparison: Guizar-Sicairos (2008) DFT phase correlation
+
+The baseline is fairly normalized: identical bounded scale and rotation search, identical preprocessing.
+
+| Degradation | Drift-Sense mean error (px) | DFT baseline mean error (px) |
 |---|---|---|
-| Mean error (px) | 0.022 | 0.106 |
+| Clean | 1.479 * | 0.145 |
+| Shot noise, heavy | 0.101 | 25.176 |
+| Defocus, heavy | 0.130 | 120.198 |
+| Motion blur, heavy | 30.069 * | 171.872 |
+| Combined severe | 21.768 * | 335.341 |
 
-| Difficulty | Easy | Hard (periodic) |
-|---|---|---|
-| Mean error (px) | 0.060 | 0.127 |
+\* Raw means include hard periodic cases that Drift-Sense flags and withholds. On accepted predictions, Drift-Sense holds 0.278 px mean error across all degradations. On clean periodic layouts the DFT baseline can lock correctly, but that lock collapses under any sensor degradation, where phase correlation aliases catastrophically. Drift-Sense operates under a different contract: emit sub-pixel coordinates only when they are verifiable.
 
-### 🔬 Ablation Study
+### Ablation study
 
 | Configuration | Mean error (px) |
 |---|---|
-| **Full pipeline** | **0.084** |
-| − Multi-scale search | 85.579 |
-| − Preprocessing | 22.870 |
-| − Sub-pixel refinement | 0.369 |
+| Full pipeline | 1.479 |
+| Without multi-scale search | 96.286 |
+| Without preprocessing | 56.047 |
+| Without sub-pixel refinement | 1.380 |
 
-On the AM-compliant benchmark, removing multi-scale search collapses accuracy to ~86 px (9:1–11:1 scale cases fail), and removing preprocessing to ~23 px (noise/gamma cases fail) — confirming[...]
+## Graceful-Failure Confidence Metric
 
----
+Raw NCC peak score is unreliable under periodicity: catastrophic periodic failures still score 0.77 to 0.87. Drift-Sense therefore scores every candidate with three deterministic factors:
 
-## 🚀 Quickstart
+- Peak ambiguity ratio: primary peak divided by the strongest competing peak outside a local exclusion window. Collapses toward 1.0 when a periodic alias is nearly as strong as the true match.
+- Peak-to-side-lobe ratio (PSR): sharpness of the correlation peak against its background.
+- Raw peak strength: bounded NCC quality factor.
+
+Combined confidence = raw_factor x ambiguity_factor x psr_factor, where ambiguity_factor = 1 - 1/ratio and psr_factor = PSR / (PSR + 5). The acceptance threshold C >= 0.20 was calibrated on the 600-evaluation sweep and is frozen for v1.0.
+
+## Installation and Quickstart
 
 ```bash
-# 1 · Clone & install
 git clone https://github.com/DoctorDisco23/drift-sense.git
 cd drift-sense
-pip install -r requirements.txt
+pip install -e .
 
-# 2 · Generate the reproducible benchmark (40 cases + ground truth + metadata)
-python generate_synthetic.py
-
-# 3 · Run full evaluation
-python run_baseline.py          # → results/metrics.csv, results/predictions.csv
-python run_ablation.py          # → results/ablation.csv (module-level study)
-
-# 4 · Interactive diagnostic demo
-python test_demo.py
-
-# 5 · Visual overlays & metrics summary
-python src/visualize.py         # → results/visualizations/overlay_*.png
-python src/evaluate.py          # console metrics summary
+python generate_synthetic.py           # seeded 40-case benchmark + ground truth
+python run_baseline.py                 # full evaluation -> results/metrics.csv
+python run_ablation.py                 # module-level ablation study
+python run_confidence_calibration.py   # confidence vs error calibration table
+python run_degradation_sweep.py        # 600-evaluation robustness sweep (--quick for 3 cases)
 ```
 
-### Sample evaluation output
+## Repository Layout
 
-```text
- num_samples  mean_error_px  median_error_px  max_error_px  pass_rate_5px  pass_rate_1px  subpixel_rate_0.5px  mean_runtime_ms
-          40       0.076946         0.063359      0.247015            1.0            1.0                  1.0         244.80
 ```
-
----
-
-## 📐 Conventions & Assumptions
-
-- **Coordinate convention:** origin `(0, 0)` at top-left; `x` increases right, `y` increases downward. Output is the target centre in search-image pixels.
-- **Multiple matches:** resolved by the spec rule — the candidate closest to the search-image centre wins (implemented as a physics-informed prior: stage drift is small).
-- **Scale:** nominal 10:1; robustness window 9:1–11:1 handled by multi-scale search.
-- **Rotation:** ±2° handled by conditional rotation refinement.
-- **Images:** 1000×1000 grayscale for both reference (100× view) and search (10× view).
-- **Data:** synthetic only, seeded (`seed 42`), no proprietary fab data; per-pair metadata (scale, rotation, noise, gamma) stored in `data/synthetic/ground_truth.csv`.
-
----
-
-## 🗂️ Repository Structure
-
-```text
 drift-sense/
-├── generate_synthetic.py      # seeded benchmark generator (easy + hard periodic)
-├── run_baseline.py            # full evaluation harness (metrics + runtime)
-├── run_ablation.py            # module-level ablation study
-├── test_demo.py               # interactive diagnostic demo
-├── create_presentation.py     # regenerates the .pptx deck
-├── references.md              # literature justification (SEM noise, DRAM structures, stage drift)
+├── generate_synthetic.py         # seeded benchmark generator
+├── run_baseline.py               # evaluation harness
+├── run_ablation.py               # ablation study
+├── run_confidence_calibration.py # confidence threshold calibration
+├── run_degradation_sweep.py      # degradation sweep + DFT baseline
+├── test_day1.py                  # integration smoke test (used by CI)
+├── pyproject.toml                # pip-installable packaging
 ├── src/
-│   ├── preprocess.py          # CLAHE · denoise · Sobel · Z-score
-│   ├── matcher.py             # multi-scale NCC engine + rotation refine + fallback
-│   ├── peaks.py               # NMS peaks · periodicity · tie-break · sub-pixel
-│   ├── evaluate.py            # metrics reporter
-│   └── visualize.py           # GT-vs-prediction overlay generator
-├── docs/                      # algorithm notes · architecture · demo script · HTML deck
-├── data/synthetic/            # 1000×1000 images + ground_truth.csv (manifest)
-└── results/                   # metrics · predictions · ablation · visualizations
+│   ├── matcher.py                # deterministic NCC engine + confidence + fallback
+│   ├── confidence.py             # graceful-failure metric (peak ratio + PSR)
+│   ├── degradations.py           # physics-grounded degradation suite
+│   ├── baselines.py              # normalized Guizar-Sicairos DFT baseline
+│   ├── preprocess.py             # CLAHE / denoise / normalization
+│   ├── peaks.py                  # legacy NMS / periodicity utilities
+│   ├── evaluate.py               # metrics reporter
+│   └── visualize.py              # ground-truth vs prediction overlays
+├── data/synthetic/               # 1000x1000 pairs + ground_truth.csv
+├── results/                      # metrics, predictions, sweep tables
+└── .github/workflows/ci.yml      # CI with accuracy regression guard
 ```
 
----
+## Reproducibility and Continuous Integration
 
-## 🧠 Key Design Decisions
+- All benchmarks are seeded (seed 42) and bit-for-bit reproducible.
+- CI installs the package from pyproject.toml, regenerates the benchmark, runs the full evaluation, and fails the build if mean error exceeds 3.0 px or the sub-pixel rate drops below 70 %. The v1.0 accuracy bounds are machine-enforced, not memory-enforced.
 
-| Decision | Why |
-|---|---|
-| **NCC over raw matching** | Normalized cross-correlation is invariant to linear intensity shifts (`I → aI + b`), preserving accuracy under illumination changes. |
-| **Physics-informed tie-break** | Drift is small, so the true site lies near the ROI center. When multiple matches are found, the center-closest wins — exactly per the spec. |
-| **Periodicity-aware re-verification** | Repeating grids trigger high-resolution re-score of candidates before tie-breaking. |
-| **Zero-shot geometric fallback** | ORB + RANSAC homography engages only when NCC confidence < 0.40 — no weights, no training. |
-| **Seeded benchmark** | `seed(42)` makes every result in this repo bit-for-bit reproducible. |
+## Limitations
 
----
+- Highly periodic layouts under degradation are rejected, not resolved, in v1.0. The contract is certified graceful failure, not silent guessing.
+- Severe anisotropic motion blur broadens and skews the NCC peak, producing bounded (sub-3-px) degradation on accepted unique-texture cases.
+- CPU-only by design. P95 latency rises when the bounded rotation search activates.
 
-## 🤝 Team
+## Origin and Team
 
-| | |
-|---|---|
-| **Krish** — *Algorithm Lead* | Preprocessing, multi-scale matcher, NMS peaks, periodicity tie-breaking, sub-pixel fit, ORB+RANSAC fallback, technical documentation |
-| **Shubh Garg** — *Data & Evaluation Lead* | Synthetic ground-truth pipeline, metrics & ablation harness, visualization overlays, repository & presentation |
+Developed from the SEMICON India Hackathon 2026 problem statement (Applied Materials).
 
----
+- Krish - algorithm lead
+- Shubh Garg - data and evaluation lead
 
-## 📚 References
+The v1.0 capstone upgrade (December 2026) added robustness characterization, the graceful-failure confidence metric, the DFT baseline comparison, pip packaging, and CI regression guards.
 
-- Bushnell, M. L. *Semiconductor Physical Design* — justifies the periodic DRAM-style lattice model.
-- Goldstein, J. I. et al. *Scanning Electron Microscopy and X-Ray Microanalysis* — justifies shot noise, charging and degradation models.
-- Slocum, A. H. *Precision Machine Design* — justifies the bounded stage-drift prior behind the tie-breaking rule.
+## References
 
----
+- Guizar-Sicairos, M., Thurman, S. T., and Fienup, J. R. (2008). Efficient subpixel image registration algorithms. Optics Letters, 33(2), 156-158.
+- Bushnell, M. L. Semiconductor Physical Design. Periodic lattice model.
+- Goldstein, J. I. et al. Scanning Electron Microscopy and X-Ray Microanalysis. Shot noise and detector degradation models.
+- Slocum, A. H. Precision Machine Design. Bounded stage-drift prior.
 
-<div align="center">
+## Citation
 
-**Drift-Sense · SEMICON India Hackathon 2026 · Applied Materials Problem Statement**
-
-</div>
+```bibtex
+@software{drift_sense_v1,
+  title  = {Drift-Sense: Deterministic Zero-Shot Sub-Pixel Wafer Alignment with Graceful Failure},
+  author = {Garg, Shubh and Krish},
+  year   = {2026},
+  version= {1.0.0},
+  url    = {https://github.com/DoctorDisco23/drift-sense}
+}
+```
