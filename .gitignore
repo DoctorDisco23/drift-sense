@@ -21,3 +21,8 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+
+# Generated smoke-test and local LaTeX intermediates
+/results/smoke_degraded_search.png
+/report/drift_sense_report.aux
+/report/drift_sense_report.out

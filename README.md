@@ -1,172 +1,64 @@
-# Drift-Sense
+# Drift-Sense v1.0.0
 
-[![Drift-Sense CI](https://github.com/DoctorDisco23/drift-sense/actions/workflows/ci.yml/badge.svg)](https://github.com/DoctorDisco23/drift-sense/actions/workflows/ci.yml)
+Drift-Sense is a frozen classical computer vision prototype for relocating a reference site in a larger search image. In wafer inspection, repeated layout features can produce several nearly equal correlation peaks, so a precise-looking coordinate can identify the wrong site. The experiments use synthetic SEM-style imagery with known centres. They do not establish accuracy on real SEM images or physical positioning accuracy.
 
-A deterministic, zero-shot computer-vision engine for sub-pixel wafer-inspection alignment with certified graceful failure.
+## Method and output
 
-Drift-Sense re-locates microscopic wafer sites inside highly periodic semiconductor layouts (DRAM arrays, FinFET gates) at sub-pixel precision, with no training data, no GPU, and no learned weights. Every decision is mathematically inspectable, and every uncertain measurement is rejected rather than guessed.
+The matcher takes a search image and a reference image as paths or arrays and returns a candidate centre in search-image pixels. It uses CLAHE and Gaussian smoothing, multi-scale normalized cross-correlation (NCC), non-maximum suppression and a centre-distance tie-break for similarly scored peaks. A local NCC check re-evaluates the selected neighbourhood, and parabolic interpolation along each axis refines the peak position. The matcher can try an ORB/RANSAC homography when the raw score is below 0.40 or the composite NCC confidence is below 0.20.
 
-Status: v1.0.0 - feature-frozen, CI-guarded.
+The composite confidence combines peak strength, separation from a competing peak and the peak-to-sidelobe ratio. The default three-value return contains the raw score as its third value. Request details for the composite confidence and status. `REVIEW`, `FALLBACK` and `NO_MATCH` can all return coordinates. The saved sweep accepted rows using the downstream rule `confidence >= 0.20`. That threshold was chosen with knowledge of the same sweep family and lacks independent calibration on unseen data.
 
-## Problem Statement
+## Quickstart
 
-Wafer-inspection tools must return to the exact same microscopic site thousands of times per day. Thermal expansion, vibration, and mechanical slack cause navigation drift, while periodic layouts make the wrong location look nearly identical to the right one. Classical template matching and Fourier-domain registration break down exactly where precision matters most.
+From the repository root, install in a Python environment with `python -m pip install -e .`. The checked-in workflow uses OpenCV, NumPy, pandas and scikit-image. It requires no model fitting, learned checkpoint, model-training corpus or GPU.
 
-Task definition: given a 1000x1000 reference image (100x view) and a 1000x1000 search image (10x view) containing the reference pattern at approximately 10x reduced scale (robustness window 9:1 to 11:1, plus or minus 2 degrees of rotation), return the target centre in search-image pixels.
+```python
+from src.matcher import locate_reference
 
-## Method
-
-```mermaid
-flowchart TD
-    S["Search image S (1000x1000, 10x view)"] --> PRE
-    R["Reference image R (1000x1000, 100x view)"] --> PRE
-    PRE["1. Adaptive preprocessing: CLAHE + Gaussian denoise"] --> NCC
-    NCC["2. Multi-scale NCC search: 9:1 to 11:1 scale window, +/-2 deg rotation refine"] --> NMS
-    NMS["3. NMS peak extraction: 2D dilation, top-K peaks"] --> PER
-    PER["4. Periodicity awareness: grid-ambiguity detection, high-res re-verify, stage-drift prior"] --> CONF
-    CONF["5. Graceful-failure confidence: peak ambiguity ratio + peak-to-side-lobe ratio"] --> GATE{"Accept? C >= 0.20"}
-    GATE -- accept --> SUB["6. Quadratic sub-pixel refinement"]
-    GATE -- low confidence --> FB["ORB + RANSAC geometric fallback"]
-    SUB --> OUT["Output: (x, y), confidence, status"]
-    FB --> OUT
+x, y, raw_score, details = locate_reference(
+    search_image="data/synthetic/search_000.png",
+    reference_image="data/synthetic/reference_000.png",
+    return_details=True,
+)
+print(x, y, raw_score, details["status"], details["confidence"])
 ```
 
-Design principles:
+## Frozen results
 
-- Deterministic signal processing only. No learned components, therefore no unbounded failure modes.
-- Normalized cross-correlation is invariant to linear intensity shifts, preserving accuracy under illumination change.
-- Periodic ambiguity is treated as a detection problem, not a matching problem: competing grid aliases are identified and the measurement is withheld.
-- A physics-informed stage-drift prior (drift is small, so the true site lies near the ROI centre) resolves residual ties.
+The error is Euclidean distance from the labelled centre in search-image pixels.
 
-## Results
+| Protocol | Recorded result |
+| --- | --- |
+| 40-case synthetic baseline. `run_baseline.py` supplies the per-case ground-truth scale as a hint. | Median **0.068 px**, mean **1.708 px**. **31/40** within 0.5 px and **31/40** within 1.0 px. On 30 unique-texture cases, mean **0.060 px**, maximum **0.212 px**. |
+| Nominal-scale degradation sweep. 40 synthetic cases across 15 conditions, including clean. | **450/600 accepted (75% coverage)**. Accepted mean **0.278 px**, maximum **3.712 px**. **383/450 (85.1%)** within 0.5 px, **423/450 (94.0%)** within 1.0 px. |
+| Rejected rows in that sweep. | **150/600**. Mean **17.157 px**, with **63/150** within 1.0 px. |
 
-### Clean seeded benchmark (40 cases, seed 42, bit-for-bit reproducible)
+The wrapped DFT phase-correlation baseline shares the nominal scale grid and uses different preprocessing and angle policies. It had lower mean error in eight of fifteen conditions, including the clean condition (0.145 vs 1.479 px). Drift-Sense had lower all-row means under the tested heavy shot noise (0.101 vs 25.176 px), heavy defocus (0.130 vs 120.198 px) and heavy motion blur (30.069 vs 171.872 px). Heavy motion blur remained difficult for both methods.
 
-| Metric | Value |
-|---|---|
-| Median localization error | 0.068 px |
-| Unique-texture cases: mean / max error | 0.060 px / 0.212 px |
-| Highly periodic cases | Flagged and withheld by the confidence metric |
-| Mean runtime (CPU-only) | 1.72 s (P95 6.09 s when rotation refinement activates) |
+In the nominal-scale clean ablation, mean error was 1.479 px for the full pipeline, 96.286 px without multi-scale search, 56.047 px without preprocessing and 1.380 px without sub-pixel refinement. The aggregate ablation mean does not demonstrate a gain from refinement. The baseline's measured mean runtime was 1.72 s with a 6.09 s P95 in one recorded CPU environment.
 
-### Robustness sweep: 600 evaluations (40 cases x 15 physical degradations)
+## Reproduction and limitations
 
-Degradation models: Poisson shot noise (SEM electron-counting statistics), defocus blur, anisotropic motion blur, JPEG compression, non-linear gamma illumination, plus or minus 2 degrees rotation, and a combined-severe profile.
+The frozen results are in [`results/`](results/), including the baseline metrics and per-case predictions, confidence calibration, degradation sweep and ablation. Run `python -B src/evaluate.py` to summarise saved predictions without running the matcher.
 
-| Prediction class | Count | Mean error | Within 0.5 px | Within 1.0 px |
-|---|---|---|---|---|
-| Accepted (confidence >= 0.20) | 450 | 0.278 px | 85.1 % | 94.0 % |
-| Rejected (quarantined) | 150 | 17.16 px | - | - |
+For regeneration, use a disposable checkout of [`v1.0.0`](https://github.com/DoctorDisco23/drift-sense/tree/v1.0.0). These commands can overwrite saved fixtures and evidence, including when the sweep uses `--quick`.
 
-The rejected class is the feature: periodic grid aliases and severely corrupted frames are detected and withheld from the metrology loop instead of being silently reported.
-
-### Baseline comparison: Guizar-Sicairos (2008) DFT phase correlation
-
-The baseline is fairly normalized: identical bounded scale and rotation search, identical preprocessing.
-
-| Degradation | Drift-Sense mean error (px) | DFT baseline mean error (px) |
-|---|---|---|
-| Clean | 1.479 * | 0.145 |
-| Shot noise, heavy | 0.101 | 25.176 |
-| Defocus, heavy | 0.130 | 120.198 |
-| Motion blur, heavy | 30.069 * | 171.872 |
-| Combined severe | 21.768 * | 335.341 |
-
-\* Raw means include hard periodic cases that Drift-Sense flags and withholds. On accepted predictions, Drift-Sense holds 0.278 px mean error across all degradations. On clean periodic layouts the DFT baseline can lock correctly, but that lock collapses under any sensor degradation, where phase correlation aliases catastrophically. Drift-Sense operates under a different contract: emit sub-pixel coordinates only when they are verifiable.
-
-### Ablation study
-
-| Configuration | Mean error (px) |
-|---|---|
-| Full pipeline | 1.479 |
-| Without multi-scale search | 96.286 |
-| Without preprocessing | 56.047 |
-| Without sub-pixel refinement | 1.380 |
-
-## Graceful-Failure Confidence Metric
-
-Raw NCC peak score is unreliable under periodicity: catastrophic periodic failures still score 0.77 to 0.87. Drift-Sense therefore scores every candidate with three deterministic factors:
-
-- Peak ambiguity ratio: primary peak divided by the strongest competing peak outside a local exclusion window. Collapses toward 1.0 when a periodic alias is nearly as strong as the true match.
-- Peak-to-side-lobe ratio (PSR): sharpness of the correlation peak against its background.
-- Raw peak strength: bounded NCC quality factor.
-
-Combined confidence = raw_factor x ambiguity_factor x psr_factor, where ambiguity_factor = 1 - 1/ratio and psr_factor = PSR / (PSR + 5). The acceptance threshold C >= 0.20 was calibrated on the 600-evaluation sweep and is frozen for v1.0.
-
-## Installation and Quickstart
-
-```bash
-git clone https://github.com/DoctorDisco23/drift-sense.git
-cd drift-sense
-pip install -e .
-
-python generate_synthetic.py           # seeded 40-case benchmark + ground truth
-python run_baseline.py                 # full evaluation -> results/metrics.csv
-python run_ablation.py                 # module-level ablation study
-python run_confidence_calibration.py   # confidence vs error calibration table
-python run_degradation_sweep.py        # 600-evaluation robustness sweep (--quick for 3 cases)
+```sh
+python generate_synthetic.py
+python run_baseline.py
+python run_ablation.py
+python run_confidence_calibration.py
+python run_degradation_sweep.py
 ```
 
-## Repository Layout
+The input generator is seeded. The sweep draws unseeded Poisson noise, timings are wall-clock measurements and dependency versions are lower-bounded. Use the saved results as the record of the reported runs. CI checks the scale-hinted baseline after regenerating the data. `test_day1.py` is a diagnostic smoke script that writes a PNG. The historical `test_demo.py` and `src/visualize.py` still use obsolete matcher keywords.
 
-```
-drift-sense/
-├── generate_synthetic.py         # seeded benchmark generator
-├── run_baseline.py               # evaluation harness
-├── run_ablation.py               # ablation study
-├── run_confidence_calibration.py # confidence threshold calibration
-├── run_degradation_sweep.py      # degradation sweep + DFT baseline
-├── test_day1.py                  # integration smoke test (used by CI)
-├── pyproject.toml                # pip-installable packaging
-├── src/
-│   ├── matcher.py                # deterministic NCC engine + confidence + fallback
-│   ├── confidence.py             # graceful-failure metric (peak ratio + PSR)
-│   ├── degradations.py           # physics-grounded degradation suite
-│   ├── baselines.py              # normalized Guizar-Sicairos DFT baseline
-│   ├── preprocess.py             # CLAHE / denoise / normalization
-│   ├── peaks.py                  # legacy NMS / periodicity utilities
-│   ├── evaluate.py               # metrics reporter
-│   └── visualize.py              # ground-truth vs prediction overlays
-├── data/synthetic/               # 1000x1000 pairs + ground_truth.csv
-├── results/                      # metrics, predictions, sweep tables
-└── .github/workflows/ci.yml      # CI with accuracy regression guard
-```
+Periodic aliases, motion blur and the narrow scale and rotation search constrain the results. The synthetic data have no physical pixel calibration. Independent SEM data and a held-out evaluation of the threshold would be needed to assess field performance.
 
-## Reproducibility and Continuous Integration
+## Report and attribution
 
-- All benchmarks are seeded (seed 42) and bit-for-bit reproducible.
-- CI installs the package from pyproject.toml, regenerates the benchmark, runs the full evaluation, and fails the build if mean error exceeds 3.0 px or the sub-pixel rate drops below 70 %. The v1.0 accuracy bounds are machine-enforced, not memory-enforced.
+- [Drift-Sense v1.0 analytical report](https://doctordisco23.github.io/Drift-Sense_v1.0_Analytical_Report.pdf) covers the derivations, implementation, benchmark provenance and limitations.
+- [Original hackathon submission and editable presentation](https://github.com/DoctorDisco23/drift-sense/tree/preservation/original-submission/docs) preserve the demonstration and its historical figures. Use the frozen CSVs for current results.
+- Guizar-Sicairos, Thurman and Fienup, *Efficient subpixel image registration algorithms*, Optics Letters 33(2), 156–158 (2008).
 
-## Limitations
-
-- Highly periodic layouts under degradation are rejected, not resolved, in v1.0. The contract is certified graceful failure, not silent guessing.
-- Severe anisotropic motion blur broadens and skews the NCC peak, producing bounded (sub-3-px) degradation on accepted unique-texture cases.
-- CPU-only by design. P95 latency rises when the bounded rotation search activates.
-
-## Origin and Team
-
-Developed from the SEMICON India Hackathon 2026 problem statement (Applied Materials).
-
-- Krish - algorithm lead
-- Shubh Garg - data and evaluation lead
-
-The v1.0 capstone upgrade (December 2026) added robustness characterization, the graceful-failure confidence metric, the DFT baseline comparison, pip packaging, and CI regression guards.
-
-## References
-
-- Guizar-Sicairos, M., Thurman, S. T., and Fienup, J. R. (2008). Efficient subpixel image registration algorithms. Optics Letters, 33(2), 156-158.
-- Bushnell, M. L. Semiconductor Physical Design. Periodic lattice model.
-- Goldstein, J. I. et al. Scanning Electron Microscopy and X-Ray Microanalysis. Shot noise and detector degradation models.
-- Slocum, A. H. Precision Machine Design. Bounded stage-drift prior.
-
-## Citation
-
-```bibtex
-@software{drift_sense_v1,
-  title  = {Drift-Sense: Deterministic Zero-Shot Sub-Pixel Wafer Alignment with Graceful Failure},
-  author = {Garg, Shubh and Krish},
-  year   = {2026},
-  version= {1.0.0},
-  url    = {https://github.com/DoctorDisco23/drift-sense}
-}
-```
+Developed from the SEMICON India Hackathon 2026 challenge. Krish Deshpande led the original algorithm work and Shubh Garg led data and evaluation. Cite **Krish Deshpande and Shubh Garg, Drift-Sense v1.0.0 (2026)** with the frozen tag above. The repository has no standalone software licence.
